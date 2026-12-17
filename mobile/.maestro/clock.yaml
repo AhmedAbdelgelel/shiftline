@@ -1,0 +1,33 @@
+appId: com.shiftline.timetracker
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: email
+- inputText: employee@waqt.example.com
+- tapOn:
+    id: password
+- inputText: ${WAQT_E2E_PASSWORD}
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- extendedWaitUntil:
+    visible:
+      id: clock-in
+    timeout: 30000
+- tapOn:
+    id: clock-in
+- tapOn:
+    id: break-start
+- assertVisible:
+    id: break-end
+- tapOn:
+    id: break-end
+- tapOn:
+    id: clock-out
+- tapOn:
+    id: clock-confirm
+- assertVisible: "Clocked out and submitted for review."
+- tapOn:
+    id: tab-2
+- assertVisible: "Pending Review"

@@ -1,0 +1,12 @@
+{
+  "name": "waqt-time-tracker",
+  "private": true,
+  "workspaces": ["backend", "dashboard", "mobile", "qa"],
+  "engines": {"node": ">=22.13"},
+  "scripts": {
+    "test:api": "npm test --workspace=waqt-backend",
+    "build:web": "npm run build --workspace=waqt-dashboard",
+    "test:components": "npm test --workspace=waqt-qa",
+    "test:browser": "npm run test:browser --workspace=waqt-qa"
+  }
+}

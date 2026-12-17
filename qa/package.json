@@ -1,0 +1,1 @@
+{"name":"waqt-qa","private":true,"type":"commonjs","scripts":{"test":"tsx --test components.test.ts","test:browser":"tsx --test browser.test.ts"},"devDependencies":{"esbuild":"^0.25.0","jsdom":"^27.0.1","playwright":"^1.61.0","tsx":"^4.23.15"}}

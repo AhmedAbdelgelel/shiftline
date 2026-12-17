@@ -1,0 +1,1 @@
+{"expo":{"name":"Shiftline","slug":"shiftline","scheme":"shiftline","version":"1.0.0","orientation":"portrait","userInterfaceStyle":"automatic","ios":{"bundleIdentifier":"com.shiftline.timetracker"},"android":{"package":"com.shiftline.timetracker","permissions":["POST_NOTIFICATIONS","RECEIVE_BOOT_COMPLETED"]},"plugins":["expo-secure-store","expo-notifications"]}}

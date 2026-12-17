@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.expo/
+.env
+.env.local
+!.env.example
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+*.log
+backend/supabase/.temp/
+backend/supabase/.branches/
+PROJECT_WALKTHROUGH.md
+PROJECT_WALKTHROUGH_EN.md
+Shiftline-Video-Recording-Guide.pdf
+
