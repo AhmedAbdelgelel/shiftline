@@ -32,6 +32,6 @@ test('employee clocks in from Expo then manager reviews and exports on tablet',a
   await page.getByRole('button',{name:'Reports',exact:false}).first().click();
   const download=page.waitForEvent('download');
   await page.getByRole('button',{name:'Export CSV'}).click();
-  expect((await download).suggestedFilename()).toBe('shiftline-report.csv');
+  expect((await download).suggestedFilename()).toMatch(/^shiftline-attendance-week-\d{4}-\d\d-\d\d_to_\d{4}-\d\d-\d\d\.csv$/);
  }finally{await mobile.close()}
 });

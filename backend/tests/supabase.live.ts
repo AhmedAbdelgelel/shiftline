@@ -37,7 +37,7 @@ test('seeded Supabase Auth, RLS, attendance workflow and private Storage',async 
  const closed=await app.inject({method:'POST',url:'/time-entries/clock-out',headers:employee});assert.equal(closed.json().netSeconds,7200,closed.body);
  const review=await app.inject({method:'PATCH',url:'/time-entries/'+id+'/approve',headers:admin});assert.equal(review.json().status,'approved',review.body);
  const exported=await app.inject({url:'/reports/export?period=day&date='+cairoDate()+'&employeeId='+profile.id,headers:admin});
- assert.equal(exported.statusCode,200,exported.body);assert.ok(exported.body.includes('"7200"'));
+ assert.equal(exported.statusCode,200,exported.body);assert.ok(exported.body.includes(',2:00,2.00,'));
  const adminProfile=(await app.inject({url:'/auth/me',headers:admin})).json();
  const listing={prefix:adminProfile.id,limit:100};
  const files=await fetch(url+'/storage/v1/object/list/reports',{method:'POST',headers:{...admin,apikey:key,'Content-Type':'application/json'},body:JSON.stringify(listing)}).then(r=>r.json());

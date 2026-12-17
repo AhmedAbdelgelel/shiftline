@@ -65,7 +65,7 @@ test('production dashboard in Chromium at desktop and tablet sizes',async t=>{
  const csv=page.waitForEvent('download');
  await page.getByRole('button',{name:'Export CSV'}).click();
  const download=await csv;
- assert.equal(download.suggestedFilename(),'shiftline-report.csv');
+ assert.match(download.suggestedFilename(),/^shiftline-attendance-week-\d{4}-\d\d-\d\d_to_\d{4}-\d\d-\d\d\.csv$/);
  assert.match(server.exports[0],/Verified with branch manager|Ahmed Mohamed/);
  await page.getByRole('navigation').getByRole('button',{name:'Shift Planner'}).click();
  await page.getByRole('button',{name:'New Shift'}).click();

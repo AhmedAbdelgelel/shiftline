@@ -432,12 +432,19 @@ function App() {
 
   function exportCsv() {
     void mutation(async () => {
-      const data = await api<string>('/reports/export?' + query({date: day, period, employeeId: employee}), {csv: true});
+      let filename = 'shiftline-report.csv';
+      const data = await api<string>('/reports/export?' + query({date: day, period, employeeId: employee}), {
+        csv: true,
+        onResponse: response => {
+          const match = /filename="?([^";]+)"?/i.exec(response.headers?.get?.('content-disposition') ?? '');
+          if (match) filename = match[1];
+        },
+      });
       const csv = data.startsWith('\ufeff') ? data : '\ufeff' + data;
       const href = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
       const anchor = document.createElement('a');
       anchor.href = href;
-      anchor.download = 'shiftline-report.csv';
+      anchor.download = filename;
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(href), 1500);
       setNotice(t.notices.csvReady);

@@ -112,7 +112,7 @@ test('real dashboard and Expo component trees drive one Fastify employee-to-mana
  const reportLink=await wait(()=>[...web.doc.querySelectorAll('nav button')].find(b=>b.textContent?.includes('Reports')));
  (reportLink as HTMLButtonElement).click();await web.tap('Export CSV');
  await wait(()=>downloaded.includes('Ahmed Mohamed'));
- assert.match(downloaded,/work_seconds/);
- assert.ok(downloaded.includes('"6600"'),downloaded);
+ assert.match(downloaded,/Worked \(H:MM\)/);
+ assert.ok(downloaded.includes(',1:50,1.83,'),downloaded);
  assert.equal(server.exports[0],downloaded);
 });

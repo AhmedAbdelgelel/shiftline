@@ -202,7 +202,7 @@ export class ApiError extends Error {
   }
 }
 
-export type RequestOptions = { method?: 'POST' | 'PATCH'; body?: unknown; csv?: boolean };
+export type RequestOptions = { method?: 'POST' | 'PATCH'; body?: unknown; csv?: boolean; onResponse?: (response: Response) => void };
 export type Api = <T>(url: string, options?: RequestOptions) => Promise<T>;
 
 const arabicErrors: Record<string, string> = {
@@ -434,6 +434,7 @@ export function client(
         );
       }
       if (options.csv) {
+        options.onResponse?.(response);
         return (await response.text()) as T;
       }
       try {

@@ -6,6 +6,7 @@ End-to-end employee attendance, break tracking, shift scheduling, and manager re
 
 ## Submission Deliverables
 
+- **Source Repository (GitHub):** [AhmedAbdelgelel/shiftline](https://github.com/AhmedAbdelgelel/shiftline)
 - **Shared Videos Folder (Google Drive):** [Shiftline - Technical Task Videos](https://drive.google.com/drive/folders/1jBhT90XOm0CFk9FrhqBUPLYgN5HaflVv)
   - **Video 1 — Application Walkthrough (~4:22, EN):** [`01-Shiftline-Application-Walkthrough.mp4`](https://drive.google.com/file/d/1XLZnmgUzjeknKdr8QECxQWLTQ696w9sg/view?usp=drivesdk)
   - **Video 2 — Backend Architecture & Strength Showcase (~3:35, EN):** [`02-Shiftline-Backend-Strength-Showcase.mp4`](https://drive.google.com/file/d/1g8Al1D4R6-jo2mOY5BjQdxzvVW1x6JUv/view?usp=drivesdk)
@@ -56,7 +57,7 @@ shiftline/
 
 - **Cookie Sessions & CSRF Protection:** Web sessions store access and refresh tokens in scoped **`HttpOnly; SameSite=Lax`** cookies (`shiftline_admin_*` for Manager Dashboard, `shiftline_*` for Employee Web) while native mobile persists JWTs in **Expo SecureStore**. Every cookie-authenticated mutating route (`POST` / `PATCH` / logout) validates both the request `Origin` against `DASHBOARD_ORIGIN` and a double-submit **`X-CSRF-Token`** checked with `crypto.timingSafeEqual`.
 - **PostgreSQL Least-Privilege & RLS:** Every database transaction drops privileges to the non-superuser `waqt_api` role (`SET LOCAL ROLE`) with `request.jwt.claims` injected (`sub`, `app_metadata.role`) so RLS enforces employee self-isolation and manager-only write/approval rules directly in Postgres.
-- **Strict Validation & Safe Exports:** Every route enforces **Zod `.strict()`** schemas (rejecting unknown fields), per-route rate limiting (`429 Retry-After`), formula-injection neutralization on CSV exports (`=`, `+`, `-`, `@`), `Cache-Control: no-store`, and `0` service-role secrets in client bundles.
+- **Strict Validation & Safe Exports:** Every route enforces **Zod `.strict()`** schemas (rejecting unknown fields), per-route rate limiting (`429 Retry-After`), report-grade CSV exports (UTF-8 BOM, CRLF; header block, summary, daily detail in H:MM and decimal hours, per-employee totals, descriptive server-set filename) with formula-injection neutralization on text cells (`=`, `+`, `-`, `@`), `Cache-Control: no-store`, and `0` service-role secrets in client bundles.
 
 ---
 
@@ -103,5 +104,5 @@ npm run test:api                                      # 18 REST contracts, HttpO
 npm run build:web                                     # Dashboard TypeScript check + Vite production bundle
 npm run check --workspace=waqt-mobile                 # Mobile TypeScript check
 npm run test:components                               # React Dashboard + Expo component-tree integration against Fastify
-$env:WAQT_EXPO_WEB='e:\time-tracker\mobile\dist'; npm run test:browser   # Chromium E2E across desktop (1440), tablet (820), & mobile (390)
+$env:WAQT_EXPO_WEB='./mobile/dist'; npm run test:browser   # Chromium E2E across desktop (1440), tablet (820), & mobile (390)
 ```

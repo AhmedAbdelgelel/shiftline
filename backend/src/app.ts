@@ -14,7 +14,7 @@ import {
   type Storage,
   type Tx,
 } from './model';
-import { summary, toCsv } from './reports';
+import { reportFilename, summary, toCsv } from './reports';
 import { cairoDay, conflict, inRange, periodBounds } from './time';
 
 const emptySchema = z.object({}).strict();
@@ -561,9 +561,10 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
         });
 
         if (csv) {
-          reply
-            .type('text/csv; charset=utf-8')
-            .header('Content-Disposition', 'attachment; filename="shiftline-report.csv"');
+          reply.type('text/csv; charset=utf-8');
+          if (!reply.hasHeader('Content-Disposition')) {
+            reply.header('Content-Disposition', 'attachment; filename="shiftline-report.csv"');
+          }
         }
         return result;
       },
@@ -847,9 +848,22 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
     '/reports/export',
     'admin',
     { query: reportQuerySchema },
-    async ({ tx, query, user, at }) => {
+    async ({ tx, query, user, at, reply }) => {
       const report = await summary(tx, { ...query, date: query.date ?? cairoDay(at) }, at);
-      const csv = toCsv(report);
+      const [manager, employee] = await Promise.all([
+        tx.read('profiles', { id: user.id }),
+        query.employeeId ? tx.read('profiles', { id: query.employeeId }) : Promise.resolve([]),
+      ]);
+      const csv = toCsv(report, {
+        period: query.period,
+        employeeName: query.employeeId ? (employee[0]?.name ?? query.employeeId) : undefined,
+        generatedAt: at,
+        generatedBy: manager[0]?.name,
+      });
+      reply.header(
+        'Content-Disposition',
+        `attachment; filename="${reportFilename(query.period, report.from, report.to)}"`,
+      );
       await storage.export(csv, user);
       return csv;
     },
