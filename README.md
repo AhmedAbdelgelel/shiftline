@@ -8,7 +8,7 @@ End-to-end employee attendance, break tracking, shift scheduling, and manager re
 
 - **Shared Videos Folder (Google Drive):** [Shiftline - Technical Task Videos](https://drive.google.com/drive/folders/1jBhT90XOm0CFk9FrhqBUPLYgN5HaflVv)
   - **Video 1 — Application Walkthrough (~4:22, EN):** [`01-Shiftline-Application-Walkthrough.mp4`](https://drive.google.com/file/d/1XLZnmgUzjeknKdr8QECxQWLTQ696w9sg/view?usp=drivesdk)
-  - **Video 2 — Backend Architecture & Strength Showcase (~3:35, EN):** `02-Shiftline-Backend-Strength-Showcase.mp4` *(located in the shared folder above)*
+  - **Video 2 — Backend Architecture & Strength Showcase (~3:35, EN):** [`02-Shiftline-Backend-Strength-Showcase.mp4`](https://drive.google.com/file/d/1g8Al1D4R6-jo2mOY5BjQdxzvVW1x6JUv/view?usp=drivesdk)
 - **Cloud Android / Web Mobile Preview (Expo Snack):** [Launch Shiftline Mobile on Expo Snack](https://snack.expo.dev/pHdSyycnZsfIoID-7lSvo?platform=android)
 
 ---
