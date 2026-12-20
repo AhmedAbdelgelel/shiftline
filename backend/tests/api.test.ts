@@ -339,3 +339,89 @@ test('force-close, audit history, role separation, refresh/logout, idempotency, 
 
  assert.ok(manager && adminUser);
 });
+
+test('all shift and entry mutations lock on target employee user_id (never manager id or entry:id)', async t => {
+ const system = fixture('2026-12-16T07:12:00.000Z');
+ const app = system.app;
+ t.after(() => app.close());
+
+ const login = async (email: string) => {
+   const res = await app.inject({ method: 'POST', url: '/auth/login', payload: { email, password: demoPassword } });
+   assert.equal(res.statusCode, 200, res.body);
+   return res.json().accessToken as string;
+ };
+
+ const emp = await login('employee@waqt.example.com');
+ const mgr = await login('manager@waqt.example.com');
+
+ const lastLock = () => system.locks.at(-1);
+
+ const shiftRes = await app.inject({
+   method: 'POST',
+   url: '/shifts',
+   headers: { authorization: 'Bearer ' + mgr },
+   payload: {
+     user_id: other,
+     planned_start: '2026-12-18T09:00:00+02:00',
+     planned_end: '2026-12-18T17:00:00+02:00',
+     location: 'Maadi',
+   },
+ });
+ assert.equal(shiftRes.statusCode, 200, shiftRes.body);
+ assert.equal(lastLock(), other);
+
+ const patchShiftRes = await app.inject({
+   method: 'PATCH',
+   url: `/shifts/${shiftRes.json().id}`,
+   headers: { authorization: 'Bearer ' + mgr },
+   payload: { location: 'Nasr City' },
+ });
+ assert.equal(patchShiftRes.statusCode, 200, patchShiftRes.body);
+ assert.equal(lastLock(), other);
+
+ const inRes = await app.inject({ method: 'POST', url: '/time-entries/clock-in', headers: { authorization: 'Bearer ' + emp } });
+ assert.equal(inRes.statusCode, 200, inRes.body);
+ assert.equal(lastLock(), employee);
+
+ const brRes = await app.inject({
+   method: 'POST',
+   url: `/time-entries/${inRes.json().id}/breaks`,
+   headers: { authorization: 'Bearer ' + emp },
+ });
+ assert.equal(brRes.statusCode, 200, brRes.body);
+ assert.equal(lastLock(), employee);
+
+ system.advance(60);
+ const forceRes = await app.inject({
+   method: 'POST',
+   url: `/time-entries/${inRes.json().id}/force-close`,
+   headers: { authorization: 'Bearer ' + mgr },
+   payload: { clock_out: '2026-12-16T08:12:00.000Z', correction_note: 'Close forgotten shift' },
+ });
+ assert.equal(forceRes.statusCode, 200, forceRes.body);
+ assert.equal(lastLock(), employee);
+
+ const corrRes = await app.inject({
+   method: 'PATCH',
+   url: `/time-entries/${inRes.json().id}`,
+   headers: { authorization: 'Bearer ' + mgr },
+   payload: {
+     clock_in: '2026-12-16T07:10:00.000Z',
+     clock_out: '2026-12-16T08:12:00.000Z',
+     correction_note: 'Adjust start',
+   },
+ });
+ assert.equal(corrRes.statusCode, 200, corrRes.body);
+ assert.equal(lastLock(), employee);
+
+ const apprRes = await app.inject({
+   method: 'PATCH',
+   url: `/time-entries/${inRes.json().id}/approve`,
+   headers: { authorization: 'Bearer ' + mgr },
+ });
+ assert.equal(apprRes.statusCode, 200, apprRes.body);
+ assert.equal(lastLock(), employee);
+
+ assert.ok(system.locks.every(k => !k.startsWith('entry:')));
+ assert.ok(!system.locks.includes(manager));
+});

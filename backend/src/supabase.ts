@@ -268,7 +268,7 @@ const columns: Record<Table, string[]> = {
 
 export function postgres(pool: Pool): Database {
   return {
-    async with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string): Promise<T> {
+    async with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string | null): Promise<T> {
       const conn = await pool.connect();
       let chain: Promise<unknown> = Promise.resolve();
 
@@ -281,7 +281,7 @@ export function postgres(pool: Pool): Database {
       try {
         await query(mutate ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         const claims = JSON.stringify({ sub: user.id, app_metadata: { role: user.role } });
-        if (mutate) {
+        if (mutate && lockKey !== null) {
           // Per-user/per-target advisory lock avoids serializing unrelated users' writes.
           await query(
             "SELECT set_config('role','waqt_api',true), set_config('request.jwt.claims',$1,true), pg_advisory_xact_lock(hashtextextended($2, 0))",
@@ -335,6 +335,10 @@ export function postgres(pool: Pool): Database {
               `INSERT INTO public.${table} (${cols.join(',')}) VALUES (${placeholders}) ON CONFLICT (id) DO UPDATE SET ${updates}`,
               cols.map((col) => values[col]),
             );
+          },
+          async lock(key: string) {
+            if (!mutate) return;
+            await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
           },
         };
 

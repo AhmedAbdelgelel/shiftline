@@ -537,7 +537,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       expiresAt?: number;
     }) => Promise<R>,
     csv = false,
-    resolveLockKey?: (ctx: { body: B; params: P; user: Identity }) => string | undefined,
+    resolveLockKey?: (ctx: { body: B; params: P; user: Identity }) => string | null | undefined,
   ) {
     app.route({
       method,
@@ -583,7 +583,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
           }
         }
 
-        const lockKey = mutate ? resolveLockKey?.({ body, params, user }) ?? user.id : undefined;
+        const lockKey = mutate ? (resolveLockKey ? resolveLockKey({ body, params, user }) : user.id) : undefined;
         const result = await db.with(
           user,
           mutate,
@@ -860,6 +860,9 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
         .refine((patch) => Object.keys(patch).length > 0, 'Provide at least one shift field to update.'),
     },
     async ({ tx, params, body }) => {
+      const [initial] = await tx.read('shifts', { id: params.id });
+      ensure(initial, 404, 'Scheduled shift was not found.');
+      await tx.lock(initial.user_id);
       const [shift] = await tx.read('shifts', { id: params.id });
       ensure(shift, 404, 'Scheduled shift was not found.');
 
@@ -868,6 +871,8 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
 
       return saveShift(tx, { ...shift, ...body });
     },
+    false,
+    () => null,
   );
 
   registerRoute('POST', '/time-entries/clock-in', 'user', {}, async ({ tx, user, at }) => {
@@ -980,7 +985,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       return entry;
     },
     false,
-    ({ params }) => `entry:${params.id}`,
+    () => null,
   );
 
   registerRoute(
@@ -994,7 +999,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       return entry;
     },
     false,
-    ({ params }) => `entry:${params.id}`,
+    () => null,
   );
 
   registerRoute(
@@ -1016,7 +1021,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       return entry;
     },
     false,
-    ({ params }) => `entry:${params.id}`,
+    () => null,
   );
 
   registerRoute(

@@ -78,10 +78,11 @@ export type FilterOf<T> = {
 export interface Tx {
   read<K extends Table>(table: K, by?: FilterOf<Tables[K]>): Promise<Tables[K][]>;
   write<K extends Table>(table: K, row: Tables[K]): Promise<void>;
+  lock(key: string): Promise<void>;
 }
 
 export interface Database {
-  with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string): Promise<T>;
+  with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string | null): Promise<T>;
 }
 
 export type Session = {

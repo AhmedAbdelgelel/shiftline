@@ -106,10 +106,14 @@ export function fixture(reference?: string, seed?: (data: Data) => void) {
   };
 
   let queue: Promise<unknown> = Promise.resolve();
+  const locks: string[] = [];
   const db: Database = {
-    async with(user, mutate, work) {
+    async with(user, mutate, work, lockKey) {
       async function transaction() {
         const snap = structuredClone(data);
+        if (mutate && lockKey !== null) {
+          locks.push(lockKey ?? user.id);
+        }
         const visible = (table: Table, row: Tables[Table]) => {
           if (user.role !== 'employee' || table === 'break_rules') return true;
           if (table === 'profiles') return row.id === user.id;
@@ -137,6 +141,9 @@ export function fixture(reference?: string, seed?: (data: Data) => void) {
             const i = rows.findIndex((r) => r.id === row.id);
             if (i < 0) rows.push(row);
             else rows[i] = row;
+          },
+          async lock(key: string) {
+            if (mutate) locks.push(key);
           },
         };
         const result = await work(tx);
@@ -171,6 +178,7 @@ export function fixture(reference?: string, seed?: (data: Data) => void) {
   return {
     app,
     auth,
+    locks,
     data: () => data,
     advance(minutes: number) {
       at = new Date(Date.parse(at) + minutes * 60000).toISOString();

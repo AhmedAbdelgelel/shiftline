@@ -172,6 +172,9 @@ export async function review(
   now: string,
   changes?: Pick<Entry, 'clock_in' | 'clock_out' | 'correction_note'>,
 ) {
+  const [initial] = await tx.read('time_entries', { id: entryId });
+  ensure(initial, 404, 'Attendance record was not found.');
+  await tx.lock(initial.user_id);
   const [entry] = await tx.read('time_entries', { id: entryId });
   ensure(entry, 404, 'Attendance record was not found.');
   await assertCanModerate(tx, user, entry);
@@ -229,6 +232,9 @@ export async function forceClose(
   now: string,
   changes: { clock_out: string; correction_note: string },
 ) {
+  const [initial] = await tx.read('time_entries', { id: entryId });
+  ensure(initial, 404, 'Attendance record was not found.');
+  await tx.lock(initial.user_id);
   const [entry] = await tx.read('time_entries', { id: entryId });
   ensure(entry, 404, 'Attendance record was not found.');
   await assertCanModerate(tx, user, entry);
