@@ -35,6 +35,7 @@ export function DashboardDialog({
   onStartEdit,
   onBackFromEdit,
   onApprove,
+  onForceClose,
   onSaveCorrection,
   onSaveShift,
   onCancelShiftStep,
@@ -59,6 +60,7 @@ export function DashboardDialog({
   onStartEdit: () => void;
   onBackFromEdit: () => void;
   onApprove: (id: string) => void;
+  onForceClose?: (id: string, body: {clock_out: string; correction_note: string}) => void;
   onSaveCorrection: (id: string, body: {clock_in: string; clock_out: string; correction_note: string}) => void;
   onSaveShift: (body: {user_id?: string; location: string; planned_start: string; planned_end: string}, shiftId?: string) => void;
   onCancelShiftStep: () => void;
@@ -70,6 +72,7 @@ export function DashboardDialog({
   const [clockInInput, setClockInInput] = useState('');
   const [clockOutInput, setClockOutInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
+  const [forceCloseOpen, setForceCloseOpen] = useState(false);
 
   useEffect(() => {
     if (detail && edit) {
@@ -77,7 +80,35 @@ export function DashboardDialog({
       setClockOutInput(detail.clock_out ? cairoInputValue(detail.clock_out) : '');
       setNoteInput(detail.correction_note ?? '');
     }
+    if (!detail || detail.clock_out) {
+      setForceCloseOpen(false);
+    }
   }, [detail, edit]);
+
+  function handleForceCloseSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!detail || !onForceClose) return;
+    const note = noteInput.trim();
+    if (!note) {
+      onValidationError(t.dialogs.missingReason);
+      return;
+    }
+    const [d2, t2] = clockOutInput.split('T');
+    if (!d2 || !t2) {
+      onValidationError(t.dialogs.invalidClockRange);
+      return;
+    }
+    try {
+      const endIso = cairoInstant(d2, t2, lang);
+      if (Date.parse(endIso) <= Date.parse(detail.clock_in)) {
+        onValidationError(t.dialogs.invalidClockRange);
+        return;
+      }
+      onForceClose(detail.id, {clock_out: endIso, correction_note: note});
+    } catch {
+      onValidationError(t.dialogs.invalidClockRange);
+    }
+  }
 
   const isDrawer = !!detail || !!shiftInfo;
   const employeeName = (id: string) => employees.find(u => u.id === id)?.name ?? t.common.employeeFallback;
@@ -331,6 +362,54 @@ export function DashboardDialog({
                 <span>{detail.correction_note}</span>
               </div>
             </div>
+          )}
+
+          {!detail.clock_out && onForceClose && (
+            forceCloseOpen ? (
+              <form onSubmit={handleForceCloseSubmit} className="grid gap-3 rounded-[12px] border border-line bg-subtle p-3.5">
+                <label>
+                  {t.dialogs.clockOutCairo}
+                  <input
+                    type="datetime-local"
+                    step="1"
+                    value={clockOutInput}
+                    onChange={e => setClockOutInput(e.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  {t.dialogs.correctionReasonLabel}
+                  <textarea
+                    rows={2}
+                    required
+                    maxLength={500}
+                    placeholder={t.dialogs.correctionPlaceholder}
+                    value={noteInput}
+                    onChange={e => setNoteInput(e.target.value)}
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <Button type="submit" variant="primary" disabled={busy} className="flex-1">
+                    {t.dialogs.forceCloseSubmit}
+                  </Button>
+                  <Button onclick={() => setForceCloseOpen(false)}>
+                    {t.common.close}
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                onclick={() => {
+                  setClockOutInput(cairoInputValue(serverTime ?? new Date().toISOString()));
+                  setNoteInput('');
+                  setForceCloseOpen(true);
+                }}
+                className="w-full"
+              >
+                <Icon name="Square" className="h-4 w-4" />
+                {t.dialogs.forceCloseEntry}
+              </Button>
+            )
           )}
 
           {detail.clock_out && detail.status !== 'approved' && (

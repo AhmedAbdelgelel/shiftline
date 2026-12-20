@@ -1,6 +1,6 @@
 export type Lang = 'en' | 'ar';
 export type CookieScope = 'user' | 'admin';
-export type Session = { accessToken?: string; expiresAt: number; cookieAuth?: boolean; realtimeToken?: string };
+export type Session = { accessToken?: string; refreshToken?: string; expiresAt: number; cookieAuth?: boolean };
 export type Profile = {
   id: string;
   name: string;
@@ -9,7 +9,6 @@ export type Profile = {
   avatarUrl: string | null;
   breakRule: { min_work_minutes: number; required_break_minutes: number };
   expiresAt?: number;
-  realtimeToken?: string;
 };
 export type Shift = {
   id: string;
@@ -271,6 +270,14 @@ const arabicErrors: Record<string, string> = {
   'Cross-site request blocked.': 'تم حظر الطلب لأسباب أمنية.',
   'Invalid or missing CSRF token. Refresh the page and try again.':
     'انتهت صلاحية رمز الحماية. حدّث الصفحة وحاول مجددًا.',
+  'You cannot review, correct, or approve your own attendance entry.':
+    'لا يمكنك مراجعة أو تعديل أو اعتماد سجل الحضور الخاص بك.',
+  'Admin privileges are required to review a manager or admin entry.':
+    'تحتاج إلى صلاحية مدير نظام لمراجعة سجل مدير أو مشرف.',
+  'Idempotency key was already used with a different request payload.':
+    'تم استخدام مفتاح عدم التكرار مسبقًا مع بيانات طلب مختلفة.',
+  'Clock-out time must be at or after the open break start.':
+    'وقت الانصراف يجب أن يكون عند أو بعد وقت بدء الاستراحة المفتوحة.',
 };
 
 function localizeApiMessage(message: string, lang: Lang): string {

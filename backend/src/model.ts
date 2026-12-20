@@ -34,6 +34,19 @@ export type Entry = {
   correction_note: string | null;
 };
 
+export type EntryAudit = {
+  id: string;
+  time_entry_id: string;
+  actor_id: string;
+  action: 'corrected' | 'approved' | 'force_closed';
+  old_clock_in: string;
+  old_clock_out: string | null;
+  new_clock_in: string;
+  new_clock_out: string | null;
+  note: string | null;
+  created_at: string;
+};
+
 export type Break = {
   id: string;
   time_entry_id: string;
@@ -51,19 +64,24 @@ export type Tables = {
   profiles: Profile;
   shifts: Shift;
   time_entries: Entry;
+  time_entry_audits: EntryAudit;
   breaks: Break;
   break_rules: Rule;
 };
 
 export type Table = keyof Tables;
 
+export type FilterOf<T> = {
+  [K in keyof T]?: T[K] | T[K][];
+};
+
 export interface Tx {
-  read<K extends Table>(table: K, by?: Partial<Tables[K]>): Promise<Tables[K][]>;
+  read<K extends Table>(table: K, by?: FilterOf<Tables[K]>): Promise<Tables[K][]>;
   write<K extends Table>(table: K, row: Tables[K]): Promise<void>;
 }
 
 export interface Database {
-  with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>): Promise<T>;
+  with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string): Promise<T>;
 }
 
 export type Session = {
@@ -76,6 +94,7 @@ export interface Auth {
   register(name: string, email: string, password: string): Promise<{ requiresConfirmation: boolean }>;
   login(email: string, password: string): Promise<Session>;
   refresh(refreshToken: string): Promise<Session>;
+  logout(accessToken: string): Promise<void>;
   forgot(email: string): Promise<void>;
   verify(token: string): Promise<Identity>;
 }

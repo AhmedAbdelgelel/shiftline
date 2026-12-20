@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {fixture,employee,sampleShift,other,demoPassword} from './fixture';
+import {fixture,employee,sampleShift,other,manager,adminUser,demoPassword} from './fixture';
 const employeeEmail='employee@waqt.example.com',managerEmail='manager@waqt.example.com';
 test('18 route contracts, employee-to-manager workflow and CSV agreement',async t=>{
  const system=fixture('2026-12-16T07:12:00.000Z'), app=system.app;
@@ -14,7 +14,7 @@ test('18 route contracts, employee-to-manager workflow and CSV agreement',async 
    assert.equal(weak.statusCode,400);
    assert.match(weak.json().message,/uppercase/i);
    const r=await request('POST','/auth/register',undefined,{name:'Test',email:'new@example.com',password:demoPassword});
-   assert.equal(r.statusCode,200);assert.equal(r.json().requiresConfirmation,false);
+   assert.equal(r.statusCode,200);assert.equal(r.json().requiresConfirmation,true);
    assert.equal((await request('POST','/auth/forgot-password',undefined,{email:employeeEmail})).json().accepted,true);
    const invalid=await request('GET','/auth/me','invalid');
    assert.deepEqual(Object.keys(invalid.json()).sort(),['error','message','statusCode']);
@@ -190,7 +190,7 @@ test('HttpOnly cookies, scoped sessions, CSRF enforcement and logout clearing',a
  assert.equal((await app.inject({url:'/auth/me',headers:{'x-auth-scope':'admin',cookie:`shiftline_session=${finalSess.value}`}})).statusCode,401);
  const admMe=await app.inject({url:'/auth/me',headers:{'x-auth-scope':'admin',cookie:`shiftline_admin_session=${admSess.value}`}});
  assert.equal(admMe.statusCode,200,admMe.body);
- assert.ok(typeof admMe.json().realtimeToken==='string'&&admMe.json().realtimeToken.length>0);
+ assert.equal(admMe.json().realtimeToken,undefined);
 
  const out=await app.inject({
    method:'POST',
@@ -202,4 +202,140 @@ test('HttpOnly cookies, scoped sessions, CSRF enforcement and logout clearing',a
  assert.equal(cleared.length,3);
  assert.ok(cleared.every(c=>c.attrs.includes('Max-Age=0')&&c.value===''));
  assert.equal((await app.inject({url:'/auth/me'})).statusCode,401);
+});
+
+test('force-close, audit history, role separation, refresh/logout, idempotency, grace window, overnight shift, and report pending filter', async t => {
+ const system = fixture('2026-12-16T22:15:00.000Z', data => {
+   data.shifts = [
+     // Overnight shift 22:00 Cairo (20:00Z) on Dec 16 -> 06:00 Cairo (04:00Z) on Dec 17.
+     {
+       id: '10000000-0000-4000-8000-000000000099',
+       user_id: other,
+       planned_start: '2026-12-16T20:00:00.000Z',
+       planned_end: '2026-12-17T04:00:00.000Z',
+       location: 'Night Desk',
+       cancelled: false,
+     },
+     // Daytime shift far away (10 hours ahead) should NOT match for employee.
+     {
+       id: '10000000-0000-4000-8000-000000000088',
+       user_id: employee,
+       planned_start: '2026-12-17T08:00:00.000Z',
+       planned_end: '2026-12-17T16:00:00.000Z',
+       location: 'Far Shift',
+       cancelled: false,
+     },
+   ];
+ });
+ const app = system.app;
+ t.after(() => app.close());
+
+ const login = async (email: string) => {
+   const res = await app.inject({ method: 'POST', url: '/auth/login', payload: { email, password: demoPassword } });
+   assert.equal(res.statusCode, 200, res.body);
+   return res.json() as { accessToken: string; refreshToken: string; expiresAt: number };
+ };
+
+ const worker = await login('employee@waqt.example.com');
+ const worker2 = await login('other@waqt.example.com');
+ const mgr = await login('manager@waqt.example.com');
+ const adm = await login('admin@waqt.example.com');
+
+ // 1. Refresh token returned for mobile & logout revokes server-side.
+ assert.ok(worker.refreshToken && worker.refreshToken.length > 0);
+ const rotated = await app.inject({ method: 'POST', url: '/auth/refresh', payload: { refreshToken: worker.refreshToken } });
+ assert.equal(rotated.statusCode, 200, rotated.body);
+ const nextWorker = rotated.json() as { accessToken: string; refreshToken: string };
+ assert.notEqual(nextWorker.accessToken, worker.accessToken);
+
+ // 2. Manager never receives realtimeToken in /auth/me.
+ const mgrMe = await app.inject({ url: '/auth/me', headers: { authorization: 'Bearer ' + mgr.accessToken } });
+ assert.equal(mgrMe.statusCode, 200);
+ assert.equal(mgrMe.json().realtimeToken, undefined);
+
+ // 3. /events rejects unauthenticated and employees.
+ assert.equal((await app.inject({ url: '/events' })).statusCode, 401);
+ assert.equal((await app.inject({ url: '/events', headers: { authorization: 'Bearer ' + nextWorker.accessToken } })).statusCode, 403);
+
+ // 4. Overnight shift matches after Cairo midnight (22:15Z = 00:15 Cairo on Dec 17).
+ const nightEntry = await app.inject({
+   method: 'POST',
+   url: '/time-entries/clock-in',
+   headers: { authorization: 'Bearer ' + worker2.accessToken, 'idempotency-key': 'idem-night-1' },
+ });
+ assert.equal(nightEntry.statusCode, 200, nightEntry.body);
+ assert.equal(nightEntry.json().shift_id, '10000000-0000-4000-8000-000000000099');
+
+ // Idempotency replay returns identical response instead of 409.
+ const nightReplay = await app.inject({
+   method: 'POST',
+   url: '/time-entries/clock-in',
+   headers: { authorization: 'Bearer ' + worker2.accessToken, 'idempotency-key': 'idem-night-1' },
+ });
+ assert.equal(nightReplay.statusCode, 200);
+ assert.equal(nightReplay.json().id, nightEntry.json().id);
+
+ // 5. Grace window prevents matching a shift 10 hours away.
+ const farClock = await app.inject({
+   method: 'POST',
+   url: '/time-entries/clock-in',
+   headers: { authorization: 'Bearer ' + nextWorker.accessToken },
+ });
+ assert.equal(farClock.statusCode, 200);
+ assert.equal(farClock.json().shift_id, null);
+
+ // Start a break on employee's open entry, then manager force-closes both entry & break.
+ system.advance(30);
+ const withBreak = await app.inject({
+   method: 'POST',
+   url: `/time-entries/${farClock.json().id}/breaks`,
+   headers: { authorization: 'Bearer ' + nextWorker.accessToken },
+ });
+ assert.equal(withBreak.statusCode, 200);
+ system.advance(90);
+ const closed = await app.inject({
+   method: 'POST',
+   url: `/time-entries/${farClock.json().id}/force-close`,
+   headers: { authorization: 'Bearer ' + mgr.accessToken },
+   payload: { clock_out: '2026-12-17T00:00:00.000Z', correction_note: 'Forgot to clock out' },
+ });
+ assert.equal(closed.statusCode, 200, closed.body);
+ assert.equal(closed.json().status, 'corrected');
+ assert.equal(closed.json().breaks[0].end_at, '2026-12-17T00:00:00.000Z');
+
+ const audits = await app.inject({
+   url: `/time-entries/${farClock.json().id}/audit`,
+   headers: { authorization: 'Bearer ' + mgr.accessToken },
+ });
+ assert.equal(audits.statusCode, 200);
+ assert.equal(audits.json().audits.length, 1);
+ assert.equal(audits.json().audits[0].action, 'force_closed');
+
+ // 6. Manager cannot review/approve own entry; admin CAN review manager entry.
+ const mgrIn = await app.inject({ method: 'POST', url: '/time-entries/clock-in', headers: { authorization: 'Bearer ' + mgr.accessToken } });
+ assert.equal(mgrIn.statusCode, 200);
+ system.advance(60);
+ const mgrOut = await app.inject({ method: 'POST', url: '/time-entries/clock-out', headers: { authorization: 'Bearer ' + mgr.accessToken } });
+ assert.equal(mgrOut.statusCode, 200);
+
+ const selfApprove = await app.inject({ method: 'PATCH', url: `/time-entries/${mgrOut.json().id}/approve`, headers: { authorization: 'Bearer ' + mgr.accessToken } });
+ assert.equal(selfApprove.statusCode, 403);
+ const admApprove = await app.inject({ method: 'PATCH', url: `/time-entries/${mgrOut.json().id}/approve`, headers: { authorization: 'Bearer ' + adm.accessToken } });
+ assert.equal(admApprove.statusCode, 200, admApprove.body);
+ assert.equal(admApprove.json().status, 'approved');
+
+ // 7. Reports exclude pending entries by default, include them when includePending=true.
+ const pendingSummary = await app.inject({ url: '/reports/summary?period=week&date=2026-12-15&employeeId=' + other, headers: { authorization: 'Bearer ' + adm.accessToken } });
+ assert.equal(pendingSummary.json().totals.netSeconds, 0);
+ assert.equal(pendingSummary.json().pendingCount, 1);
+ const withPending = await app.inject({ url: '/reports/summary?period=week&date=2026-12-15&employeeId=' + other + '&includePending=true', headers: { authorization: 'Bearer ' + adm.accessToken } });
+ assert.ok(withPending.json().totals.netSeconds > 0);
+
+ // 8. Server-side logout revokes bearer token.
+ const outRes = await app.inject({ method: 'POST', url: '/auth/logout', headers: { authorization: 'Bearer ' + nextWorker.accessToken } });
+ assert.equal(outRes.statusCode, 200);
+ const afterLogout = await app.inject({ url: '/auth/me', headers: { authorization: 'Bearer ' + nextWorker.accessToken } });
+ assert.equal(afterLogout.statusCode, 401);
+
+ assert.ok(manager && adminUser);
 });

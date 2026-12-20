@@ -260,7 +260,7 @@ export const dict = {
       daysCount: (n: number) => `${n}d`,
       lateCount: (n: number) => `${n} late`,
       rangeTitle: (from: string, to: string) => `${from} to ${to}`,
-      rangeSub: 'Includes all closed entries even if not yet approved.',
+      rangeSub: 'Includes approved and corrected entries only (excludes pending review).',
       columns: {
         employee: 'Employee',
         date: 'Date',
@@ -293,6 +293,8 @@ export const dict = {
       breakWarning: 'Break duration is below requirement',
       correctionReasonLabel: 'Correction Reason',
       approveEntry: 'Approve Entry',
+      forceCloseEntry: 'Force Close Entry',
+      forceCloseSubmit: 'Force Close & Record Audit',
       allEmployeeRecords: 'All Employee Records',
       clockInCairo: 'Clock In (Cairo time)',
       clockOutCairo: 'Clock Out (Cairo time)',
@@ -324,6 +326,7 @@ export const dict = {
     notices: {
       approved: 'Entry approved',
       correctionSaved: 'Correction saved',
+      forceClosed: 'Open entry force-closed',
       shiftSaved: 'Shift saved',
       shiftCancelled: 'Shift cancelled',
       csvReady: 'CSV ready',
@@ -541,7 +544,7 @@ export const dict = {
       daysCount: (n: number) => `${n} يوم`,
       lateCount: (n: number) => `${n} تأخير`,
       rangeTitle: (from: string, to: string) => `${from} إلى ${to}`,
-      rangeSub: 'يشمل كل السجلات المغلقة حتى لو لم تُعتمد بعد.',
+      rangeSub: 'يشمل السجلات المعتمدة والمعدّلة فقط (يستثني قيد المراجعة).',
       columns: {
         employee: 'الموظف',
         date: 'التاريخ',
@@ -574,6 +577,8 @@ export const dict = {
       breakWarning: 'مدة الاستراحة أقل من المطلوب',
       correctionReasonLabel: 'سبب التعديل',
       approveEntry: 'اعتماد السجل',
+      forceCloseEntry: 'إغلاق إجباري للسجل',
+      forceCloseSubmit: 'إغلاق إجباري وتوثيق في السجل',
       allEmployeeRecords: 'كل سجلات الموظف',
       clockInCairo: 'الحضور بتوقيت القاهرة',
       clockOutCairo: 'الانصراف بتوقيت القاهرة',
@@ -605,6 +610,7 @@ export const dict = {
     notices: {
       approved: 'تم اعتماد السجل',
       correctionSaved: 'تم حفظ التصحيح',
+      forceClosed: 'تم إغلاق السجل المفتوح إجباريًا',
       shiftSaved: 'تم حفظ الوردية',
       shiftCancelled: 'تم إلغاء الوردية',
       csvReady: 'CSV جاهز',

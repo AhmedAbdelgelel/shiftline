@@ -1,6 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { Pool, type QueryResultRow } from 'pg';
-import { ensure, Failure, type Auth, type Database, type Identity, type Storage, type Table, type Tables, type Tx } from './model';
+import {
+  ensure,
+  Failure,
+  type Auth,
+  type Database,
+  type FilterOf,
+  type Identity,
+  type Storage,
+  type Table,
+  type Tables,
+  type Tx,
+} from './model';
 
 export type SupabaseConfig = {
   url: string;
@@ -134,11 +145,11 @@ export function supabase(config: SupabaseConfig) {
 
   const auth: Auth = {
     async register(name, email, password) {
-      await request<{ access_token?: string }>('/auth/v1/signup', {
+      const res = await request<{ access_token?: string | null }>('/auth/v1/signup', {
         method: 'POST',
         body: { email, password, data: { name } },
       });
-      return { requiresConfirmation: false };
+      return { requiresConfirmation: !res?.access_token };
     },
 
     async login(email, password) {
@@ -174,6 +185,17 @@ export function supabase(config: SupabaseConfig) {
       } catch (error) {
         if (error instanceof Failure && [400, 401, 403].includes(error.statusCode)) {
           throw new Failure(401, 'Your session is invalid or has expired. Please sign in again.');
+        }
+        throw error;
+      }
+    },
+
+    async logout(accessToken) {
+      try {
+        await request('/auth/v1/logout', { method: 'POST', token: accessToken });
+      } catch (error) {
+        if (error instanceof Failure && [400, 401, 403, 404].includes(error.statusCode)) {
+          return;
         }
         throw error;
       }
@@ -228,13 +250,25 @@ const columns: Record<Table, string[]> = {
   profiles: ['id', 'name', 'role', 'weekly_target_hours', 'avatar_path'],
   shifts: ['id', 'user_id', 'planned_start', 'planned_end', 'location', 'cancelled'],
   time_entries: ['id', 'user_id', 'shift_id', 'clock_in', 'clock_out', 'status', 'corrected_by', 'correction_note'],
+  time_entry_audits: [
+    'id',
+    'time_entry_id',
+    'actor_id',
+    'action',
+    'old_clock_in',
+    'old_clock_out',
+    'new_clock_in',
+    'new_clock_out',
+    'note',
+    'created_at',
+  ],
   breaks: ['id', 'time_entry_id', 'start_at', 'end_at'],
   break_rules: ['id', 'min_work_minutes', 'required_break_minutes'],
 };
 
 export function postgres(pool: Pool): Database {
   return {
-    async with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>): Promise<T> {
+    async with<T>(user: Identity, mutate: boolean, work: (tx: Tx) => Promise<T>, lockKey?: string): Promise<T> {
       const conn = await pool.connect();
       let chain: Promise<unknown> = Promise.resolve();
 
@@ -246,28 +280,40 @@ export function postgres(pool: Pool): Database {
 
       try {
         await query(mutate ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-        await query(
-          mutate
-            ? "SELECT set_config('role','waqt_api',true), set_config('request.jwt.claims',$1,true), pg_advisory_xact_lock(41260716)"
-            : "SELECT set_config('role','waqt_api',true), set_config('request.jwt.claims',$1,true)",
-          [JSON.stringify({ sub: user.id, app_metadata: { role: user.role } })],
-        );
+        const claims = JSON.stringify({ sub: user.id, app_metadata: { role: user.role } });
+        if (mutate) {
+          // Per-user/per-target advisory lock avoids serializing unrelated users' writes.
+          await query(
+            "SELECT set_config('role','waqt_api',true), set_config('request.jwt.claims',$1,true), pg_advisory_xact_lock(hashtextextended($2, 0))",
+            [claims, lockKey ?? user.id],
+          );
+        } else {
+          await query(
+            "SELECT set_config('role','waqt_api',true), set_config('request.jwt.claims',$1,true)",
+            [claims],
+          );
+        }
 
         const tx: Tx = {
-          async read<K extends Table>(table: K, by: Partial<Tables[K]> = {}): Promise<Tables[K][]> {
+          async read<K extends Table>(table: K, by: FilterOf<Tables[K]> = {}): Promise<Tables[K][]> {
             const filters = Object.entries(by);
-            for (const [column] of filters) {
+            const params: unknown[] = [];
+            const clauses: string[] = [];
+            for (const [column, value] of filters) {
               if (!columns[table].includes(column)) {
                 throw new Error('Invalid column');
               }
+              if (Array.isArray(value)) {
+                if (value.length === 0) return [];
+                params.push(value);
+                clauses.push(`${column} = ANY($${params.length})`);
+              } else {
+                params.push(value);
+                clauses.push(`${column} IS NOT DISTINCT FROM $${params.length}`);
+              }
             }
-            const whereClause = filters.length
-              ? ` WHERE ${filters.map(([column], index) => `${column} IS NOT DISTINCT FROM $${index + 1}`).join(' AND ')}`
-              : '';
-            const data = await query(
-              `SELECT ${columns[table].join(',')} FROM public.${table}${whereClause}`,
-              filters.map(([, value]) => value),
-            );
+            const whereClause = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+            const data = await query(`SELECT ${columns[table].join(',')} FROM public.${table}${whereClause}`, params);
             return data.rows.map((row) => {
               const formatted = Object.entries(row).map(([key, value]) => [
                 key,

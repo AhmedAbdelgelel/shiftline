@@ -110,7 +110,6 @@ function App() {
         setSession({
           cookieAuth: true,
           expiresAt: nextProfile.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
-          realtimeToken: nextProfile.realtimeToken,
         });
         setProfile(nextProfile);
       })
@@ -251,7 +250,6 @@ function App() {
                 ? {
                     ...prev,
                     expiresAt: nextProfile.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
-                    realtimeToken: nextProfile.realtimeToken,
                   }
                 : prev
             );
@@ -324,7 +322,6 @@ function App() {
       setSession({
         cookieAuth: true,
         expiresAt: nextProfile.expiresAt ?? nextSession.expiresAt,
-        realtimeToken: nextProfile.realtimeToken,
       });
       setProfile(nextProfile);
 
@@ -393,6 +390,14 @@ function App() {
       await api('/time-entries/' + id + '/approve', {method: 'PATCH'});
       close();
       setNotice(t.notices.approved);
+    });
+  }
+
+  function forceCloseEntry(id: string, body: {clock_out: string; correction_note: string}) {
+    void mutation(async () => {
+      const updated = await api<Entry>('/time-entries/' + id + '/force-close', {method: 'POST', body});
+      setDetail(updated);
+      setNotice(t.notices.forceClosed);
     });
   }
 
@@ -747,6 +752,7 @@ function App() {
           setEdit(false);
         }}
         onApprove={approveEntry}
+        onForceClose={forceCloseEntry}
         onSaveCorrection={saveCorrection}
         onSaveShift={saveShift}
         onCancelShiftStep={cancelShiftStep}

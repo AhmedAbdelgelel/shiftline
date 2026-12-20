@@ -6,19 +6,26 @@ export type ReportQuery = {
   period: 'day' | 'week' | 'month';
   date: string;
   employeeId?: string;
+  includePending?: boolean;
 };
 
 export async function summary(tx: Tx, query: ReportQuery, now: string) {
   const { from, to } = periodBounds(query.date, query.period);
   const entries = await tx.read('time_entries', query.employeeId ? { user_id: query.employeeId } : {});
   const names = new Map((await tx.read('profiles')).map((profile) => [profile.id, profile.name]));
-  const shifts = new Map((await tx.read('shifts')).map((shift) => [shift.id, shift]));
+  const shiftIds = [...new Set(entries.map((entry) => entry.shift_id).filter((id): id is string => Boolean(id)))];
+  const shifts = shiftIds.length
+    ? new Map((await tx.read('shifts', { id: shiftIds })).map((shift) => [shift.id, shift]))
+    : new Map();
 
+  const entryIds = entries.map((entry) => entry.id);
   const breaksByEntry = new Map<string, Break[]>();
-  for (const item of await tx.read('breaks')) {
-    const list = breaksByEntry.get(item.time_entry_id) ?? [];
-    list.push(item);
-    breaksByEntry.set(item.time_entry_id, list);
+  if (entryIds.length) {
+    for (const item of await tx.read('breaks', { time_entry_id: entryIds })) {
+      const list = breaksByEntry.get(item.time_entry_id) ?? [];
+      list.push(item);
+      breaksByEntry.set(item.time_entry_id, list);
+    }
   }
 
   const rule = (await tx.read('break_rules', { id: 1 }))[0] ?? defaultRule;
@@ -37,6 +44,7 @@ export async function summary(tx: Tx, query: ReportQuery, now: string) {
     { date: string; user_id: string; name: string; netSeconds: number; overtimeSeconds: number; late: number }
   >();
   let lateToday = 0;
+  let pendingCount = 0;
   const today = cairoDay(now);
 
   for (const entry of entries) {
@@ -51,6 +59,12 @@ export async function summary(tx: Tx, query: ReportQuery, now: string) {
     }
     if (!entry.clock_out || !inRange(day, from, to)) {
       continue;
+    }
+    if (entry.status === 'pending') {
+      pendingCount++;
+      if (!query.includePending) {
+        continue;
+      }
     }
     const key = `${day}/${entry.user_id}`;
     const existing = groups.get(key) ?? {
@@ -79,7 +93,7 @@ export async function summary(tx: Tx, query: ReportQuery, now: string) {
     { netSeconds: 0, overtimeSeconds: 0, late: 0 },
   );
 
-  return { from, to, rows, totals, live, lateToday };
+  return { from, to, rows, totals, live, lateToday, pendingCount };
 }
 
 export type Report = Awaited<ReturnType<typeof summary>>;

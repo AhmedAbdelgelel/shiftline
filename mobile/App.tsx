@@ -123,11 +123,12 @@ async function readSession(): Promise<Session | null> {
     (await SecureStore.getItemAsync(LEGACY_SESSION_KEY));
   if (!raw) return null;
   const parsed = JSON.parse(raw) as Session;
-  return typeof parsed.accessToken === 'string' &&
-    Number.isFinite(parsed.expiresAt) &&
-    !expired(parsed)
-    ? parsed
-    : null;
+  if (typeof parsed.accessToken !== 'string' || !Number.isFinite(parsed.expiresAt)) {
+    return null;
+  }
+  if (!expired(parsed)) return parsed;
+  // Keep expired accessToken if a refreshToken exists so startup can silently rotate the session.
+  return typeof parsed.refreshToken === 'string' && parsed.refreshToken.length > 0 ? parsed : null;
 }
 
 async function savePreference(key: string, value: string): Promise<void> {
@@ -304,6 +305,10 @@ function ShiftlineApp() {
       void client(API, null, () => {}, fetch, bootLangRef.current, 'user')('/auth/logout', {
         method: 'POST',
       }).catch(() => undefined);
+    } else if (session?.accessToken) {
+      void client(API, session, () => {}, fetch, bootLangRef.current)('/auth/logout', {
+        method: 'POST',
+      }).catch(() => undefined);
     }
     setSession(null);
     setProfile(null);
@@ -324,7 +329,7 @@ function ShiftlineApp() {
     setError('');
     void clearScheduledReminders();
     void saveSession(null).catch(() => setError(t.auth.sessionClearError));
-  }, [t.auth.sessionClearError]);
+  }, [session, t.auth.sessionClearError]);
 
   const api = useMemo(
     () => client(API, session, logout, fetch, lang, cookieScope),
@@ -353,8 +358,24 @@ function ShiftlineApp() {
     }
     readSession()
       .then(
-        (saved) => {
-          if (live && saved) setSession(saved);
+        async (saved) => {
+          if (!live || !saved) return;
+          if (!expired(saved)) {
+            setSession(saved);
+            return;
+          }
+          if (saved.refreshToken) {
+            try {
+              const rotated = await client(API, null, () => {}, fetch, bootLangRef.current)<Session>('/auth/refresh', {
+                method: 'POST',
+                body: { refreshToken: saved.refreshToken },
+              });
+              await saveSession(rotated);
+              if (live) setSession(rotated);
+            } catch {
+              await saveSession(null);
+            }
+          }
         },
         () => {
           if (live) setError(restoreErrorRef.current);
@@ -418,10 +439,42 @@ function ShiftlineApp() {
       };
     }
     if (expired(session)) {
+      if (!session.cookieAuth && session.refreshToken) {
+        let active = true;
+        void client(API, null, () => {}, fetch, bootLangRef.current)<Session>('/auth/refresh', {
+          method: 'POST',
+          body: { refreshToken: session.refreshToken },
+        })
+          .then(async (rotated) => {
+            await saveSession(rotated);
+            if (active) setSession(rotated);
+          })
+          .catch(() => {
+            if (active) logout();
+          });
+        return () => {
+          active = false;
+        };
+      }
       logout();
       return;
     }
-    const timer = setTimeout(logout, session.expiresAt * 1000 - Date.now());
+    const refreshDelay = Math.max(1000, session.expiresAt * 1000 - Date.now() - 30000);
+    const timer = setTimeout(() => {
+      if (!session.cookieAuth && session.refreshToken) {
+        void client(API, null, () => {}, fetch, bootLangRef.current)<Session>('/auth/refresh', {
+          method: 'POST',
+          body: { refreshToken: session.refreshToken },
+        })
+          .then(async (rotated) => {
+            await saveSession(rotated);
+            setSession(rotated);
+          })
+          .catch(() => logout());
+      } else {
+        logout();
+      }
+    }, refreshDelay);
     return () => clearTimeout(timer);
   }, [session, logout]);
 

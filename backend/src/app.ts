@@ -1,8 +1,8 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { clockIn, clockOut, defaultRule, endBreak, review, startBreak, viewEntries } from './attendance';
+import { clockIn, clockOut, defaultRule, endBreak, forceClose, review, startBreak, viewEntries } from './attendance';
 import {
   ensure,
   Failure,
@@ -95,6 +95,7 @@ const reportQuerySchema = z
     date: daySchema.optional(),
     period: z.enum(['day', 'week', 'month']).default('week'),
     employeeId: uuidSchema.optional(),
+    includePending: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
   })
   .strict();
 
@@ -192,8 +193,37 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
   const authAttempts = new Map<string, { count: number; resetAt: number }>();
   const pendingRefreshes = new Map<string, Promise<Session>>();
   const recentRefreshes = new Map<string, { session: Session; until: number }>();
+  const idempotencyCache = new Map<string, { bodyHash: string; response: unknown; expiresAt: number }>();
+  const sseSubscribers = new Set<(payload: string) => void>();
   const allowedOrigins = origin?.split(',').map((item) => item.trim()).filter(Boolean) ?? [];
   const REFRESH_MAX_AGE = 60 * 60 * 24 * 30;
+  const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+  const IDEMPOTENCY_MAX_ENTRIES = 5000;
+
+  function emitLiveEvent(event: {
+    table: 'time_entries' | 'breaks';
+    eventType: 'INSERT' | 'UPDATE';
+    userId?: string;
+    entryId?: string;
+  }) {
+    if (!sseSubscribers.size) return;
+    const frame = `data: ${JSON.stringify({ ...event, timestamp: now() })}\n\n`;
+    for (const send of sseSubscribers) {
+      send(frame);
+    }
+  }
+
+  function hashPayload(value: unknown): string {
+    return createHash('sha256').update(JSON.stringify(value ?? {})).digest('hex');
+  }
+
+  function readIdempotencyKey(request: FastifyRequest): string | undefined {
+    const raw = request.headers['idempotency-key'];
+    const key = typeof raw === 'string' ? raw.trim() : '';
+    if (!key) return undefined;
+    ensure(key.length <= 128, 400, 'Idempotency-Key header must be 128 characters or fewer.');
+    return key;
+  }
 
   function cookieNames(request: FastifyRequest) {
     return request.headers['x-auth-scope'] === 'admin'
@@ -394,7 +424,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
         .header('Access-Control-Allow-Origin', incomingOrigin)
         .header('Access-Control-Allow-Credentials', 'true')
         .header('Vary', 'Origin')
-        .header('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-CSRF-Token, X-Auth-Mode, X-Auth-Scope')
+        .header('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-CSRF-Token, X-Auth-Mode, X-Auth-Scope, Idempotency-Key')
         .header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
         .header('Access-Control-Expose-Headers', 'Content-Disposition, X-CSRF-Token');
     }
@@ -507,6 +537,7 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       expiresAt?: number;
     }) => Promise<R>,
     csv = false,
+    resolveLockKey?: (ctx: { body: B; params: P; user: Identity }) => string | undefined,
   ) {
     app.route({
       method,
@@ -540,25 +571,57 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
           mutate,
         );
 
-        const result = await db.with(user, mutate, async (tx) => {
-          const profile = (await tx.read('profiles', { id: user.id }))[0];
-          ensure(profile, 403, 'Account profile is missing — contact support');
-          ensure(profile.role === user.role, 403, 'Account role changed — sign in again to refresh permissions');
-          return handler({
-            body,
-            query,
-            params,
-            tx,
-            user,
-            at: now(),
-            ip: request.ip,
-            request,
-            reply,
-            token,
-            viaCookie,
-            expiresAt,
-          });
-        });
+        const idemKey = method === 'POST' ? readIdempotencyKey(request) : undefined;
+        const cacheKey = idemKey ? `${user.id}:${method}:${request.url}:${idemKey}` : undefined;
+        const bodyHash = cacheKey ? hashPayload(body) : undefined;
+        if (cacheKey && bodyHash) {
+          const nowMs = Date.now();
+          const hit = idempotencyCache.get(cacheKey);
+          if (hit && hit.expiresAt > nowMs) {
+            ensure(hit.bodyHash === bodyHash, 409, 'Idempotency key was already used with a different request payload.');
+            return hit.response as R;
+          }
+        }
+
+        const lockKey = mutate ? resolveLockKey?.({ body, params, user }) ?? user.id : undefined;
+        const result = await db.with(
+          user,
+          mutate,
+          async (tx) => {
+            const profile = (await tx.read('profiles', { id: user.id }))[0];
+            ensure(profile, 403, 'Account profile is missing — contact support');
+            ensure(profile.role === user.role, 403, 'Account role changed — sign in again to refresh permissions');
+            return handler({
+              body,
+              query,
+              params,
+              tx,
+              user,
+              at: now(),
+              ip: request.ip,
+              request,
+              reply,
+              token,
+              viaCookie,
+              expiresAt,
+            });
+          },
+          lockKey,
+        );
+
+        if (cacheKey && bodyHash) {
+          if (idempotencyCache.size >= IDEMPOTENCY_MAX_ENTRIES) {
+            const nowMs = Date.now();
+            for (const [k, v] of idempotencyCache) {
+              if (v.expiresAt <= nowMs) idempotencyCache.delete(k);
+            }
+            if (idempotencyCache.size >= IDEMPOTENCY_MAX_ENTRIES) {
+              const firstKey = idempotencyCache.keys().next().value;
+              if (firstKey) idempotencyCache.delete(firstKey);
+            }
+          }
+          idempotencyCache.set(cacheKey, { bodyHash, response: result, expiresAt: Date.now() + IDEMPOTENCY_TTL_MS });
+        }
 
         if (csv) {
           reply.type('text/csv; charset=utf-8');
@@ -600,7 +663,11 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
         if (request.headers['x-auth-mode'] === 'cookie') {
           return { expiresAt: session.expiresAt, cookieAuth: true };
         }
-        return { accessToken: session.accessToken, expiresAt: session.expiresAt };
+        return {
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+          expiresAt: session.expiresAt,
+        };
       } catch (error) {
         checkRateLimit('login', ip, 25);
         throw error;
@@ -608,11 +675,32 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
     },
   );
 
+  registerRoute(
+    'POST',
+    '/auth/refresh',
+    'public',
+    { body: z.object({ refreshToken: z.string().min(1).max(4096) }).strict() },
+    async ({ body, ip }) => {
+      checkRateLimit('refresh', ip, 30);
+      const rotated = await rotateSession(body.refreshToken);
+      return {
+        accessToken: rotated.accessToken,
+        refreshToken: rotated.refreshToken,
+        expiresAt: rotated.expiresAt,
+      };
+    },
+  );
+
   registerRoute('POST', '/auth/logout', 'public', {}, async ({ request, reply }) => {
     const names = cookieNames(request);
     const cookies = parseCookies(request.headers.cookie);
+    const bearer = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     if (cookies[names.session] || cookies[names.refresh]) {
       verifyCsrf(request);
+    }
+    const tokenToRevoke = bearer ?? cookies[names.session];
+    if (tokenToRevoke) {
+      await auth.logout(tokenToRevoke).catch(() => undefined);
     }
     clearAuthCookies(request, reply);
     return { loggedOut: true };
@@ -656,8 +744,44 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
       avatarUrl,
       breakRule,
       expiresAt,
-      ...(profile.role !== 'employee' ? { realtimeToken: token } : {}),
     };
+  });
+
+  // Cookie-authenticated SSE stream replaces exposing the raw JWT as realtimeToken.
+  app.get('/events', async (request, reply) => {
+    await requireIdentity(request, reply, true, false);
+    const incomingOrigin = request.headers.origin;
+    if (incomingOrigin && allowedOrigins.includes(incomingOrigin)) {
+      reply.raw.setHeader('Access-Control-Allow-Origin', incomingOrigin);
+      reply.raw.setHeader('Access-Control-Allow-Credentials', 'true');
+      reply.raw.setHeader('Vary', 'Origin');
+    }
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    reply.raw.write(': connected\n\n');
+    const send = (frame: string) => {
+      try {
+        reply.raw.write(frame);
+      } catch {
+        sseSubscribers.delete(send);
+      }
+    };
+    sseSubscribers.add(send);
+    const heartbeat = setInterval(() => send(': ping\n\n'), 25_000);
+    heartbeat.unref();
+    request.raw.on('close', () => {
+      clearInterval(heartbeat);
+      sseSubscribers.delete(send);
+    });
+  });
+
+  app.addHook('onClose', async () => {
+    sseSubscribers.clear();
   });
 
   registerRoute(
@@ -713,8 +837,14 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
     return shift;
   }
 
-  registerRoute('POST', '/shifts', 'admin', { body: shiftFieldsSchema }, async ({ tx, body }) =>
-    saveShift(tx, { ...body, id: randomUUID(), cancelled: false }),
+  registerRoute(
+    'POST',
+    '/shifts',
+    'admin',
+    { body: shiftFieldsSchema },
+    async ({ tx, body }) => saveShift(tx, { ...body, id: randomUUID(), cancelled: false }),
+    false,
+    ({ body }) => body.user_id,
   );
 
   registerRoute(
@@ -740,21 +870,37 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
     },
   );
 
-  registerRoute('POST', '/time-entries/clock-in', 'user', {}, ({ tx, user, at }) => clockIn(tx, user, at));
-  registerRoute('POST', '/time-entries/clock-out', 'user', {}, ({ tx, user, at }) => clockOut(tx, user, at));
+  registerRoute('POST', '/time-entries/clock-in', 'user', {}, async ({ tx, user, at }) => {
+    const entry = await clockIn(tx, user, at);
+    emitLiveEvent({ table: 'time_entries', eventType: 'INSERT', userId: user.id, entryId: entry.id });
+    return entry;
+  });
+  registerRoute('POST', '/time-entries/clock-out', 'user', {}, async ({ tx, user, at }) => {
+    const entry = await clockOut(tx, user, at);
+    emitLiveEvent({ table: 'time_entries', eventType: 'UPDATE', userId: user.id, entryId: entry.id });
+    return entry;
+  });
   registerRoute(
     'POST',
     '/time-entries/:id/breaks',
     'user',
     { params: idParamsSchema },
-    ({ tx, user, params, at }) => startBreak(tx, user, params.id, at),
+    async ({ tx, user, params, at }) => {
+      const entry = await startBreak(tx, user, params.id, at);
+      emitLiveEvent({ table: 'breaks', eventType: 'INSERT', userId: user.id, entryId: entry.id });
+      return entry;
+    },
   );
   registerRoute(
     'PATCH',
     '/breaks/:id/end',
     'user',
     { params: idParamsSchema },
-    ({ tx, user, params, at }) => endBreak(tx, user, params.id, at),
+    async ({ tx, user, params, at }) => {
+      const entry = await endBreak(tx, user, params.id, at);
+      emitLiveEvent({ table: 'breaks', eventType: 'UPDATE', userId: user.id, entryId: entry.id });
+      return entry;
+    },
   );
 
   async function listEntries(tx: Tx, query: ListQuery, at: string, includeActive = false) {
@@ -828,7 +974,13 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
         })
         .strict(),
     },
-    ({ tx, user, params, body, at }) => review(tx, user, params.id, at, body),
+    async ({ tx, user, params, body, at }) => {
+      const entry = await review(tx, user, params.id, at, body);
+      emitLiveEvent({ table: 'time_entries', eventType: 'UPDATE', userId: entry.user_id, entryId: entry.id });
+      return entry;
+    },
+    false,
+    ({ params }) => `entry:${params.id}`,
   );
 
   registerRoute(
@@ -836,7 +988,50 @@ export function buildApp({ db, auth, storage, now = () => new Date().toISOString
     '/time-entries/:id/approve',
     'admin',
     { params: idParamsSchema },
-    ({ tx, user, params, at }) => review(tx, user, params.id, at),
+    async ({ tx, user, params, at }) => {
+      const entry = await review(tx, user, params.id, at);
+      emitLiveEvent({ table: 'time_entries', eventType: 'UPDATE', userId: entry.user_id, entryId: entry.id });
+      return entry;
+    },
+    false,
+    ({ params }) => `entry:${params.id}`,
+  );
+
+  registerRoute(
+    'POST',
+    '/time-entries/:id/force-close',
+    'admin',
+    {
+      params: idParamsSchema,
+      body: z
+        .object({
+          clock_out: instantSchema,
+          correction_note: z.string().trim().min(1).max(500),
+        })
+        .strict(),
+    },
+    async ({ tx, user, params, body, at }) => {
+      const entry = await forceClose(tx, user, params.id, at, body);
+      emitLiveEvent({ table: 'time_entries', eventType: 'UPDATE', userId: entry.user_id, entryId: entry.id });
+      return entry;
+    },
+    false,
+    ({ params }) => `entry:${params.id}`,
+  );
+
+  registerRoute(
+    'GET',
+    '/time-entries/:id/audit',
+    'admin',
+    { params: idParamsSchema },
+    async ({ tx, params }) => {
+      const [entry] = await tx.read('time_entries', { id: params.id });
+      ensure(entry, 404, 'Attendance record was not found.');
+      const audits = (await tx.read('time_entry_audits', { time_entry_id: params.id })).sort((a, b) =>
+        a.created_at.localeCompare(b.created_at),
+      );
+      return { audits };
+    },
   );
 
   registerRoute('GET', '/reports/summary', 'admin', { query: reportQuerySchema }, ({ tx, query, at }) =>

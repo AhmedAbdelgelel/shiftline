@@ -10,7 +10,7 @@ function report(rows: Report['rows'], from = '2026-12-13', to = '2026-12-19'): R
     (acc, r) => ({ netSeconds: acc.netSeconds + r.netSeconds, overtimeSeconds: acc.overtimeSeconds + r.overtimeSeconds, late: acc.late + r.late }),
     { netSeconds: 0, overtimeSeconds: 0, late: 0 },
   );
-  return { from, to, rows, totals, live: [], lateToday: 0 };
+  return { from, to, rows, totals, live: [], lateToday: 0, pendingCount: 0 };
 }
 
 const meta = { period: 'week' as const, generatedAt: '2026-12-16T10:30:00Z', generatedBy: 'Mona Manager' };
